@@ -5,7 +5,15 @@ import { hideNotesWindow } from "../lib/bridge";
 
 const settingsStore = new LazyStore("settings.json");
 const RECORDING_NOTES_KEY = "recording_notes";
+const RECORDING_NOTES_FONT_INDEX_KEY = "recording_notes_font_index";
 const FONT_SIZES = [14, 17, 21, 26] as const;
+const DEFAULT_FONT_INDEX = 1;
+
+function parseFontIndex(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isInteger(value)) return null;
+  if (value < 0 || value >= FONT_SIZES.length) return null;
+  return value;
+}
 
 /**
  * The sticky note. Its own always-on-top window, excluded from every
@@ -16,9 +24,12 @@ const FONT_SIZES = [14, 17, 21, 26] as const;
 export default function Notes() {
   const t = useTranslations("desktop.notes");
   const [text, setText] = useState("");
-  const [fontIndex, setFontIndex] = useState(1);
+  const [fontIndex, setFontIndex] = useState(DEFAULT_FONT_INDEX);
   const loadedRef = useRef(false);
   const localEditRef = useRef(false);
+  const fontIndexRef = useRef(DEFAULT_FONT_INDEX);
+  const fontLocalEditedRef = useRef(false);
+  const fontPendingSavesRef = useRef(0);
 
   useEffect(() => {
     let disposed = false;
@@ -31,13 +42,31 @@ export default function Notes() {
       .finally(() => {
         loadedRef.current = true;
       });
-    const off = settingsStore.onKeyChange<string>(RECORDING_NOTES_KEY, (value) => {
+    settingsStore
+      .get<unknown>(RECORDING_NOTES_FONT_INDEX_KEY)
+      .then((value) => {
+        if (disposed || fontLocalEditedRef.current) return;
+        const parsed = parseFontIndex(value);
+        if (parsed !== null) {
+          fontIndexRef.current = parsed;
+          setFontIndex(parsed);
+        }
+      })
+      .catch(() => {});
+    const offNotes = settingsStore.onKeyChange<string>(RECORDING_NOTES_KEY, (value) => {
       if (disposed || localEditRef.current) return;
       setText(typeof value === "string" ? value : "");
     });
+    const offFont = settingsStore.onKeyChange<unknown>(RECORDING_NOTES_FONT_INDEX_KEY, (value) => {
+      if (disposed || fontPendingSavesRef.current > 0) return;
+      const next = parseFontIndex(value) ?? DEFAULT_FONT_INDEX;
+      fontIndexRef.current = next;
+      setFontIndex(next);
+    });
     return () => {
       disposed = true;
-      void off.then((fn) => fn());
+      void offNotes.then((fn) => fn());
+      void offFont.then((fn) => fn());
     };
   }, []);
 
@@ -55,7 +84,23 @@ export default function Notes() {
     return () => window.clearTimeout(timer);
   }, [text]);
 
-  const fontSize = FONT_SIZES[fontIndex];
+  const updateFontIndex = (delta: -1 | 1) => {
+    const next = Math.max(0, Math.min(FONT_SIZES.length - 1, fontIndexRef.current + delta));
+    if (next === fontIndexRef.current) return;
+    fontIndexRef.current = next;
+    fontLocalEditedRef.current = true;
+    fontPendingSavesRef.current += 1;
+    setFontIndex(next);
+    settingsStore
+      .set(RECORDING_NOTES_FONT_INDEX_KEY, next)
+      .then(() => settingsStore.save())
+      .catch(() => {})
+      .finally(() => {
+        fontPendingSavesRef.current = Math.max(0, fontPendingSavesRef.current - 1);
+      });
+  };
+
+  const fontSize = FONT_SIZES[fontIndex] ?? FONT_SIZES[DEFAULT_FONT_INDEX];
   const pitch = Math.round(fontSize * 1.65);
 
   return (
@@ -66,7 +111,7 @@ export default function Notes() {
         </span>
         <button
           type="button"
-          onClick={() => setFontIndex((i) => Math.max(0, i - 1))}
+          onClick={() => updateFontIndex(-1)}
           disabled={fontIndex === 0}
           aria-label={t("smaller")}
           className="h-6 w-6 rounded-md text-[13px] font-semibold text-[#8a6d00] hover:bg-[#f0e18a] disabled:opacity-40"
@@ -75,7 +120,7 @@ export default function Notes() {
         </button>
         <button
           type="button"
-          onClick={() => setFontIndex((i) => Math.min(FONT_SIZES.length - 1, i + 1))}
+          onClick={() => updateFontIndex(1)}
           disabled={fontIndex === FONT_SIZES.length - 1}
           aria-label={t("larger")}
           className="h-6 w-6 rounded-md text-[13px] font-semibold text-[#8a6d00] hover:bg-[#f0e18a] disabled:opacity-40"
